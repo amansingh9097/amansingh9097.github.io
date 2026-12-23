@@ -1,6 +1,5 @@
 let gulp         = require('gulp'),
     concat       = require('gulp-concat'),
-    imagemin     = require('gulp-imagemin'),
     include      = require('gulp-include'),
     plumber      = require('gulp-plumber'),
     rename       = require('gulp-rename'),
@@ -13,6 +12,10 @@ let gulp         = require('gulp'),
     fs           = require('fs'),
     jsonSass     = require('json-sass'),
     source       = require('vinyl-source-stream');
+
+const { pipeline } = require('node:stream');
+const { promisify } = require('node:util');
+const pipelineAsync = promisify(pipeline);
 
 /**
  * Notify
@@ -157,12 +160,20 @@ const js = gulp.parallel(mainJs, previewJs);
  * 
  * All images are optimized and copied to assets folder.
  */
-function images() {
+async function images() {
   notify('Copying image files...');
-  return gulp.src('src/img/**/*.{jpg,png,gif,svg}')
-    .pipe(plumber())
-    .pipe(imagemin({ optimizationLevel: 5, progressive: true, interlaced: true }))
-    .pipe(gulp.dest('assets/img/'));
+  const { default: imagemin, gifsicle, mozjpeg, optipng, svgo } = await import('gulp-imagemin');
+  await pipelineAsync(
+    gulp.src('src/img/**/*.{jpg,png,gif,svg}'),
+    plumber(),
+    imagemin([
+      gifsicle({interlaced: true}),
+      mozjpeg({progressive: true}),
+      optipng({optimizationLevel: 5}),
+      svgo()
+    ]),
+    gulp.dest('assets/img/')
+  );
 }
 
 /**
