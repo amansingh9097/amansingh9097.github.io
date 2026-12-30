@@ -2,16 +2,14 @@ let gulp         = require('gulp'),
     concat       = require('gulp-concat'),
     include      = require('gulp-include'),
     plumber      = require('gulp-plumber'),
-    rename       = require('gulp-rename'),
-    sourcemaps   = require('gulp-sourcemaps'),
     uglify       = require('gulp-uglify'),
     yaml         = require('gulp-yaml'),
     browserSync  = require('browser-sync'),
     cp           = require('child_process'),
     del          = require('del'),
     fs           = require('fs'),
-    jsonSass     = require('json-sass'),
-    source       = require('vinyl-source-stream');
+    path         = require('path'),
+    sharp        = require('sharp');
 
 const { pipeline } = require('node:stream');
 const { promisify } = require('node:util');
@@ -102,14 +100,12 @@ function yamlTheme() {
     .pipe(gulp.dest('src/tmp/'));
 }
 
-function jsonTheme() {
-  return fs.createReadStream('src/tmp/theme.json')
-    .pipe(jsonSass({
-      prefix: '$theme: ',
-    }))
-    .pipe(source('src/tmp/theme.json'))
-    .pipe(rename('_sass/_theme.scss'))
-    .pipe(gulp.dest('./'));
+function jsonTheme(done) {
+  const theme = JSON.parse(fs.readFileSync('src/tmp/theme.json', 'utf8'));
+  const entries = Object.entries(theme).map(([key, value]) => `  ${key}: ${value}`);
+  const scss = `$theme: (\r\n${entries.join(',\r\n')}\r\n);`;
+  fs.writeFileSync('_sass/_theme.scss', scss);
+  done();
 }
 
 function cleanTheme() {
@@ -122,16 +118,14 @@ const theme = gulp.series(yamlTheme, jsonTheme, cleanTheme);
  * Main JS Task
  * 
  * All regular .js files are collected, minified and concatonated into one
- * single scripts.min.js file (and sourcemap)
+ * single scripts.min.js file
  */
 function mainJs() {
   notify('Building JS files...');
   return gulp.src('src/js/main/**/*.js')
-    .pipe(sourcemaps.init())
     .pipe(uglify())
     .pipe(concat('scripts.min.js'))
     .pipe(plumber())
-    .pipe(sourcemaps.write('.'))
     .pipe(gulp.dest('_site/assets/js/'))
     .pipe(browserSync.reload({ stream: true }))
     .pipe(gulp.dest('assets/js'));
@@ -158,20 +152,45 @@ const js = gulp.parallel(mainJs, previewJs);
 /**
  * Images Task
  * 
- * All images are optimized and copied to assets folder.
+ * All JPG/PNG images are optimized with sharp and copied to the assets
+ * folder. Animated GIFs are copied as-is, since re-encoding them would
+ * destroy the animation.
  */
 async function images() {
   notify('Copying image files...');
-  const { default: imagemin, gifsicle, mozjpeg, optipng, svgo } = await import('gulp-imagemin');
+  const { Transform } = require('stream');
+
+  const optimize = new Transform({
+    objectMode: true,
+    async transform(file, enc, cb) {
+      try {
+        const ext = path.extname(file.path).toLowerCase();
+        if (ext === '.png' || ext === '.jpg' || ext === '.jpeg') {
+          let image = sharp(file.contents);
+          image = ext === '.png'
+            ? image.png({ compressionLevel: 9 })
+            : image.jpeg({ progressive: true, quality: 80 });
+          const optimized = await image.toBuffer();
+          // Keep the original whenever the re-encoded file is not smaller.
+          if (optimized.length < file.contents.length) {
+            file.contents = optimized;
+          }
+        }
+        cb(null, file);
+      } catch (err) {
+        cb(err);
+      }
+    }
+  });
+
+  // `encoding: false` makes vinyl-fs treat the file contents as raw bytes
+  // instead of decoding them as UTF-8 text (its default). Without this, the
+  // binary image data is mangled (invalid bytes become U+FFFD replacement
+  // chars) before it ever reaches sharp.
   await pipelineAsync(
-    gulp.src('src/img/**/*.{jpg,png,gif,svg}'),
+    gulp.src('src/img/**/*.{jpg,jpeg,png,gif}', { encoding: false }),
     plumber(),
-    imagemin([
-      gifsicle({interlaced: true}),
-      mozjpeg({progressive: true}),
-      optipng({optimizationLevel: 5}),
-      svgo()
-    ]),
+    optimize,
     gulp.dest('assets/img/')
   );
 }
